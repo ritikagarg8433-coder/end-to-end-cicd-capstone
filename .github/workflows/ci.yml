@@ -74,7 +74,7 @@ jobs:
             -t cicd-capstone-app:${{ github.sha }} .
 
       - name: Scan Docker Image
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: cicd-capstone-app:${{ github.sha }}
           format: table
