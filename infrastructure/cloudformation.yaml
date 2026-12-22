@@ -1,0 +1,394 @@
+AWSTemplateFormatVersion: '2010-09-09'
+
+Description: >
+  Assignment 6 - CI/CD Capstone Infrastructure.
+  Provisions VPC, ALB, ECS Fargate and CloudFormation-managed
+  CodeDeploy blue-green deployment resources.
+
+Parameters:
+
+  ImageUri:
+    Type: String
+    Description: Full Amazon ECR image URI including tag.
+
+  VpcCidr:
+    Type: String
+    Default: 10.20.0.0/16
+
+Transform:
+  - 'AWS::CodeDeployBlueGreen'
+
+Hooks:
+  CapstoneBlueGreenHook:
+    Type: AWS::CodeDeploy::BlueGreen
+    Properties:
+      TrafficRoutingConfig:
+        Type: TimeBasedCanary
+        TimeBasedCanary:
+          StepPercentage: 15
+          BakeTimeMins: 5
+      Applications:
+        - Target:
+            Type: AWS::ECS::Service
+            LogicalID: CapstoneECSService
+          ECSAttributes:
+            TaskDefinitions:
+              - BlueTaskDefinition
+              - GreenTaskDefinition
+            TaskSets:
+              - BlueTaskSet
+              - GreenTaskSet
+            TrafficRouting:
+              ProdTrafficRoute:
+                Type: AWS::ElasticLoadBalancingV2::Listener
+                LogicalID: ProductionListener
+              TestTrafficRoute:
+                Type: AWS::ElasticLoadBalancingV2::Listener
+                LogicalID: TestListener
+              TargetGroups:
+                - BlueTargetGroup
+                - GreenTargetGroup
+
+Resources:
+
+  # ------------------------------------------------
+  # 1. NETWORKING
+  # ------------------------------------------------
+
+  CapstoneVPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: capstone-vpc
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: capstone-igw
+
+  AttachInternetGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref CapstoneVPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref CapstoneVPC
+      CidrBlock: 10.20.1.0/24
+      AvailabilityZone: !Select
+        - 0
+        - !GetAZs ''
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: capstone-public-a
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref CapstoneVPC
+      CidrBlock: 10.20.2.0/24
+      AvailabilityZone: !Select
+        - 1
+        - !GetAZs ''
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: capstone-public-b
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref CapstoneVPC
+
+  InternetRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachInternetGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  SubnetARouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetA
+
+  SubnetBRouteAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnetB
+
+  # ------------------------------------------------
+  # 2. SECURITY GROUPS
+  # ------------------------------------------------
+
+  LoadBalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP and test traffic
+      VpcId: !Ref CapstoneVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 0.0.0.0/0
+      Tags:
+        - Key: Name
+          Value: capstone-alb-sg
+
+  ECSServiceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow application traffic only from ALB
+      VpcId: !Ref CapstoneVPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5000
+          ToPort: 5000
+          SourceSecurityGroupId: !GetAtt
+            - LoadBalancerSecurityGroup
+            - GroupId
+      Tags:
+        - Key: Name
+          Value: capstone-ecs-sg
+
+  # ------------------------------------------------
+  # 3. APPLICATION LOAD BALANCER
+  # ------------------------------------------------
+
+  CapstoneALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: AttachInternetGateway
+    Properties:
+      Name: capstone-alb
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !Ref PublicSubnetA
+        - !Ref PublicSubnetB
+      SecurityGroups:
+        - !Ref LoadBalancerSecurityGroup
+
+  BlueTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: capstone-blue
+      VpcId: !Ref CapstoneVPC
+      Protocol: HTTP
+      Port: 5000
+      TargetType: ip
+      HealthCheckEnabled: true
+      HealthCheckPath: /health
+      HealthCheckProtocol: HTTP
+      Matcher:
+        HttpCode: '200'
+
+  GreenTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: capstone-green
+      VpcId: !Ref CapstoneVPC
+      Protocol: HTTP
+      Port: 5000
+      TargetType: ip
+      HealthCheckEnabled: true
+      HealthCheckPath: /health
+      HealthCheckProtocol: HTTP
+      Matcher:
+        HttpCode: '200'
+
+  ProductionListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref CapstoneALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref BlueTargetGroup
+
+  TestListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref CapstoneALB
+      Port: 8080
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref BlueTargetGroup
+
+  # ------------------------------------------------
+  # 4. ECS CLUSTER AND IAM ROLES
+  # ------------------------------------------------
+
+  CapstoneCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: capstone-ecs-cluster
+
+  ECSTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+
+  ECSTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+
+  # ------------------------------------------------
+  # 5. LOGGING
+  # ------------------------------------------------
+
+  ApplicationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /ecs/capstone-app
+      RetentionInDays: 7
+
+  # ------------------------------------------------
+  # 6. BLUE ECS TASK DEFINITION
+  # ------------------------------------------------
+
+  BlueTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: capstone-app
+      Cpu: '256'
+      Memory: '512'
+      NetworkMode: awsvpc
+      RequiresCompatibilities:
+        - FARGATE
+      ExecutionRoleArn: !GetAtt ECSTaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt ECSTaskRole.Arn
+      ContainerDefinitions:
+        - Name: capstone-container
+          Image: !Ref ImageUri
+          Essential: true
+          PortMappings:
+            - ContainerPort: 5000
+              Protocol: tcp
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref ApplicationLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
+
+  # ------------------------------------------------
+  # 7. ECS SERVICE (EXTERNAL CONTROLLER)
+  # ------------------------------------------------
+
+  CapstoneECSService:
+    Type: AWS::ECS::Service
+    DependsOn:
+      - ProductionListener
+      - TestListener
+    Properties:
+      ServiceName: capstone-ecs-service
+      Cluster: !Ref CapstoneCluster
+      DesiredCount: 1
+      DeploymentController:
+        Type: EXTERNAL
+
+  # ------------------------------------------------
+  # 8. BLUE ECS TASK SET
+  # CloudFormation's CodeDeployBlueGreen transform
+  # generates the matching green task set on updates.
+  # ------------------------------------------------
+
+  BlueTaskSet:
+    Type: AWS::ECS::TaskSet
+    Properties:
+      Cluster: !Ref CapstoneCluster
+      Service: !Ref CapstoneECSService
+      LaunchType: FARGATE
+      PlatformVersion: LATEST
+      TaskDefinition: !Ref BlueTaskDefinition
+      NetworkConfiguration:
+        AwsVpcConfiguration:
+          AssignPublicIp: ENABLED
+          SecurityGroups:
+            - !Ref ECSServiceSecurityGroup
+          Subnets:
+            - !Ref PublicSubnetA
+            - !Ref PublicSubnetB
+      Scale:
+        Unit: PERCENT
+        Value: 100
+      LoadBalancers:
+        - ContainerName: capstone-container
+          ContainerPort: 5000
+          TargetGroupArn: !Ref BlueTargetGroup
+
+  # ------------------------------------------------
+  # 9. INITIAL PRIMARY TASK SET
+  # ------------------------------------------------
+
+  PrimaryTaskSet:
+    Type: AWS::ECS::PrimaryTaskSet
+    Properties:
+      Cluster: !Ref CapstoneCluster
+      Service: !Ref CapstoneECSService
+      TaskSetId: !GetAtt BlueTaskSet.Id
+
+# ------------------------------------------------
+# 10. OUTPUTS
+# ------------------------------------------------
+
+Outputs:
+
+  VPCId:
+    Description: Capstone VPC ID
+    Value: !Ref CapstoneVPC
+
+  ALBDNSName:
+    Description: Public Application Load Balancer DNS
+    Value: !GetAtt CapstoneALB.DNSName
+
+  ECSClusterName:
+    Description: ECS Cluster
+    Value: !Ref CapstoneCluster
+
+  ECSServiceName:
+    Description: ECS Service
+    Value: !GetAtt CapstoneECSService.Name
+
+  BlueTaskSetId:
+    Description: Initial blue ECS task set ID
+    Value: !GetAtt BlueTaskSet.Id
+
+  BlueTargetGroupName:
+    Value: !GetAtt BlueTargetGroup.TargetGroupName
+
+  GreenTargetGroupName:
+    Value: !GetAtt GreenTargetGroup.TargetGroupName
