@@ -1,0 +1,13 @@
+# Deliberately outdated Python base image for security testing
+FROM python:3.8-slim
+
+WORKDIR /app
+
+# Install versions compatible with Python 3.8
+RUN pip install --no-cache-dir Flask==2.3.3 gunicorn==21.2.0
+
+COPY app/ ./app/
+
+EXPOSE 5000
+
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "app.application:app"]
