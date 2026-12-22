@@ -1,0 +1,39 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Independent DynamoDB infrastructure for CI/CD compliance audit logging
+
+Resources:
+  ComplianceAuditTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: capstone-compliance-logs
+      BillingMode: PAY_PER_REQUEST
+
+      AttributeDefinitions:
+        - AttributeName: deployment_id
+          AttributeType: S
+
+      KeySchema:
+        - AttributeName: deployment_id
+          KeyType: HASH
+
+      SSESpecification:
+        SSEEnabled: true
+
+      Tags:
+        - Key: Project
+          Value: EndToEndCICDCapstone
+        - Key: Purpose
+          Value: ComplianceAuditLogging
+        - Key: Assignment
+          Value: Task2
+
+Outputs:
+  AuditTableName:
+    Description: DynamoDB compliance audit table name
+    Value: !Ref ComplianceAuditTable
+
+  AuditTableArn:
+    Description: DynamoDB compliance audit table ARN
+    Value: !GetAtt ComplianceAuditTable.Arn

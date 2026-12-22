@@ -1,0 +1,57 @@
+name: Independent Compliance Audit Logger
+
+on:
+  workflow_dispatch:
+    inputs:
+      deployment_status:
+        description: Simulated deployment outcome
+        required: true
+        type: choice
+        options:
+          - SUCCESS
+          - FAILED
+
+      build_duration_seconds:
+        description: Simulated build duration in seconds
+        required: true
+        default: "85"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  write-audit:
+    name: Write Compliance Audit Record
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials using OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AUDIT_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install boto3
+        run: python -m pip install boto3
+
+      - name: Write audit record to DynamoDB
+        run: python scripts/write_audit_log.py
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AUDIT_TABLE_NAME: ${{ vars.AUDIT_TABLE_NAME }}
+          COMMIT_SHA: ${{ github.sha }}
+          DEPLOYER: ${{ github.actor }}
+          DEPLOYMENT_STATUS: ${{ inputs.deployment_status }}
+          BUILD_DURATION_SECONDS: ${{ inputs.build_duration_seconds }}
+          WORKFLOW_RUN_ID: ${{ github.run_id }}
+          WORKFLOW_ATTEMPT: ${{ github.run_attempt }}
